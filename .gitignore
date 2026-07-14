@@ -1,0 +1,11 @@
+# Generated audio preview files
+*.wav
+
+# Python
+*.pyc
+__pycache__/
+*.pyo
+
+# OS
+.DS_Store
+Thumbs.db

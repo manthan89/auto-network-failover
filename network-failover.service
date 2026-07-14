@@ -1,0 +1,15 @@
+[Unit]
+Description=Jio Internet Failover Monitor
+Wants=network.target network-online.target
+After=network-online.target
+DefaultDependencies=yes
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/jio-failover.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
