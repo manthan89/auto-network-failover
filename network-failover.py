@@ -202,18 +202,95 @@ def _connect_iwd(ssid):
     return wifi_has_ip()
 
 
+def scan_open_networks():
+    """Scan for open (no password) Wi-Fi networks. Returns list of SSID names sorted by signal strength."""
+    run("ip link set " + WIFI_IFACE + " up", check=False)
+    time.sleep(1)
+
+    out, rc = run(f"iw dev {WIFI_IFACE} scan 2>/dev/null", check=False, timeout=15)
+    if rc != 0 or not out:
+        return []
+
+    # Parse BSS blocks: open networks have no 'Privacy' in capability and no 'RSN:'/'WPA:' section
+    open_networks = []
+    current_bss = {}
+    in_rsn = False
+
+    for line in out.split('\n'):
+        line = line.strip()
+
+        if line.startswith('BSS '):
+            # Save previous BSS if open
+            if current_bss.get('ssid') and not current_bss.get('has_security'):
+                open_networks.append(current_bss)
+            current_bss = {'has_security': False, 'signal': -100}
+            in_rsn = False
+
+        elif line.startswith('SSID:'):
+            ssid = line.split('SSID:', 1)[1].strip()
+            if ssid:
+                current_bss['ssid'] = ssid
+
+        elif line.startswith('signal:'):
+            try:
+                sig = line.split()[1]
+                current_bss['signal'] = float(sig)
+            except (IndexError, ValueError):
+                pass
+
+        elif line.startswith('capability:'):
+            if 'Privacy' in line:
+                current_bss['has_security'] = True
+
+        elif line.startswith('RSN:') or line.startswith('WPA:'):
+            current_bss['has_security'] = True
+            in_rsn = True
+
+        elif in_rsn and (line == '' or line.startswith('BSS ')):
+            in_rsn = False
+        elif in_rsn and 'Group cipher' in line:
+            if '--' in line or 'none' in line.lower():
+                current_bss['has_security'] = False
+
+    # Don't forget the last BSS
+    if current_bss.get('ssid') and not current_bss.get('has_security'):
+        open_networks.append(current_bss)
+
+    # Sort by signal strength (higher dBm = stronger)
+    open_networks.sort(key=lambda x: x['signal'], reverse=True)
+    return [n['ssid'] for n in open_networks]
+
+
 def wifi_connect_s24():
     """Connect to S24 Ultra. Returns True on success."""
     return _connect_iwd(S24_SSID)
 
 
 def wifi_connect_guest():
-    """Connect to guest open network. Returns True on success."""
+    """Connect to configured guest network. Returns True on success."""
     return _connect_iwd(GUEST_SSID)
 
 
+def wifi_scan_and_connect():
+    """Scan for any open network and connect to the strongest one."""
+    log.info("Scanning for open networks...")
+    open_ssids = scan_open_networks()
+    if not open_ssids:
+        log.warning("No open networks found")
+        return False
+
+    log.info(f"Found open networks: {open_ssids}")
+    for ssid in open_ssids[:5]:  # Try top 5 strongest
+        log.info(f"Trying open network '{ssid}'...")
+        if _connect_iwd(ssid):
+            log.info(f"Connected to open network '{ssid}'")
+            return True
+
+    return False
+
+
 def wifi_connect_any():
-    """Try S24 first, then guest. Returns ('source_name', True/False)."""
+    """Try S24 first, then configured guest, then scan for open. Returns ('source_name', True/False)."""
     if wifi_associated() and wifi_has_ip():
         return "unknown", True
 
@@ -226,6 +303,11 @@ def wifi_connect_any():
         log.info("Attempting guest network...")
         if _connect_iwd(GUEST_SSID):
             return "guest", True
+
+    # Auto-scan for any open network
+    log.info("Scanning for open networks...")
+    if wifi_scan_and_connect():
+        return "guest", True
 
     return "", False
 
